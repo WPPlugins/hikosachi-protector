@@ -1,0 +1,486 @@
+<?php
+/**
+ * hikosachi-client.php - Hikosachi Client Library
+ * v3.6.1 (WordPress Native)
+ *
+ * v3.6.1: WordPress.org の言語パックができるまで、同梱の日本語訳を読み込む（最初の公開版）。
+ * v3.6.0: WordPress.org の審査基準に合わせた。文言を翻訳できる形に（英語が元・日本語は翻訳）、遮断画面は wp_die()、
+ *         $_SERVER は hikosachi_server_value() で読む、error_log() は使わない（結果は FETCH_STATUS_KEY 等に残る）。
+ *
+ * v3.5.1: fetch_blocklist() の結果（成功・キー無効・サイト数の上限・429・通信失敗）とプランを FETCH_STATUS_KEY に残す。
+ *         上限に達したときもキー無効と同じログになっていたのを区別。send_inventory() は送信を試みた時刻も残す。
+ *
+ * v3.5.0: 「管理画面・ログインは日本国内からのみ」（Professional 以上・設定で有効にしたサイトのみ。既定は無効）。
+ *         日本の IP 範囲（APNIC の割り当て記録）を fetch_country_ranges() で 1 日 1 回取得し、
+ *         check_country_access() で wp-admin・wp-login.php への日本以外からのアクセスを 403 にする。
+ *
+ * v3.4.0: 「脆弱性のお知らせ」用に、インストール済みのプラグイン/テーマの一覧を送る send_inventory() を追加
+ *         （設定で有効にしたサイトのみ。既定は無効）。
+ *
+ * v3.3.1: CF-Connecting-IP を接続元に関係なく信頼していたため、Cloudflare を通らずに直接
+ *         接続した攻撃者がこのヘッダに別の IP を入れると、遮断をすり抜けられた。接続元
+ *         （REMOTE_ADDR）が Cloudflare のエッジかプライベート/ループバックのときだけ使うよう修正。
+ *
+ * v3.1.0: get_client_ip() で X-Forwarded-For を無条件に信頼していた（攻撃者が
+ *         任意 IP を通報・遮断させられる）のを修正。XFF は wp-config.php で
+ *         define('HIKOSACHI_TRUST_XFF', true) を定義した場合のみ参照する。
+ *         CF-Connecting-IP は従来どおり優先（Cloudflare 配下で実訪問者を通報するため）。
+ */
+
+if (!defined('ABSPATH')) exit;
+
+/**
+ * $_SERVER の値を文字列で返す（v3.6.0〜）。攻撃の検知・IP の判定・通報に使うだけで、画面への表示や保存はしない。
+ * sanitize_text_field() は %2e%2e 等の符号化を消して検知できなくなるので使わず、制御文字だけを除く。
+ * 長さは制限しない（制限すると、長い URL の後ろに置いた ../ や .php を検知できなくなるため）。
+ */
+function hikosachi_server_value($key) {
+    if (!isset($_SERVER[$key]) || !is_scalar($_SERVER[$key])) return '';
+    // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- The raw value is needed to detect attacks (sanitize_text_field() strips %2e%2e). Control characters are removed below; the value is never printed or stored.
+    $value = (string) wp_unslash($_SERVER[$key]);
+    return (string) preg_replace('/[\x00-\x1F\x7F]/', '', $value);
+}
+
+class Hikosachi_Client {
+    // 本番サーバーのURL
+    const API_URL = 'https://hikosachi.com/api/feed.php';
+    const REPORT_URL = 'https://hikosachi.com/api/report.php';
+    const INVENTORY_URL = 'https://hikosachi.com/api/inventory.php';
+
+    const CACHE_KEY = 'hikosachi_blocklist_cache';
+    const UPDATE_TIME_KEY = 'hikosachi_last_update';
+    const CRON_HOOK = 'hikosachi_daily_update';
+    const INVENTORY_HOOK = 'hikosachi_inventory_sync';
+    const INVENTORY_TIME_KEY = 'hikosachi_inventory_last';
+    const COUNTRY_RANGES_URL = 'https://hikosachi.com/api/country-ranges.php?cc=JP';
+    const COUNTRY_RANGES_KEY = 'hikosachi_country_ranges';
+    const FETCH_STATUS_KEY = 'hikosachi_fetch_status';
+    const INVENTORY_ATTEMPT_KEY = 'hikosachi_inventory_attempt';
+
+    private $token;
+
+    public function __construct($token) {
+        $this->token = trim($token);
+    }
+
+    /**
+     * ブロックリストの更新
+     * キーがなくても「無料版」として取得を試みる
+     */
+    public function fetch_blocklist() {
+        $url = self::API_URL;
+        
+        // トークンがある場合のみクエリに追加（なければ無料版リストが返る）
+        if (!empty($this->token)) {
+            $url = add_query_arg('key', $this->token, $url);
+        }
+        
+        $response = wp_remote_get($url, [
+            'timeout' => 15,
+            'user-agent' => self::user_agent()
+        ]);
+
+        if (is_wp_error($response)) {
+            $this->save_fetch_status('error');
+            return false;
+        }
+
+        $code = wp_remote_retrieve_response_code($response);
+        $body = wp_remote_retrieve_body($response);
+        $data = json_decode($body, true);
+
+        if ($code !== 200 || empty($body)) {
+            // 403 はキーが無効なときと、契約のサイト数の上限に達したときの両方で返る（本文の error で見分ける）
+            $error = is_array($data) && isset($data['error']) ? (string)$data['error'] : '';
+            if ($code === 403 && stripos($error, 'site limit') !== false) {
+                $this->save_fetch_status('site_limit');
+            } elseif ($code === 403) {
+                $this->save_fetch_status('invalid_key');
+            } elseif ($code === 429) {
+                $this->save_fetch_status('rate_limit');
+            } else {
+                $this->save_fetch_status('error');
+            }
+            return false;
+        }
+
+        if (is_array($data) && isset($data['ips']) && is_array($data['ips'])) {
+            update_option(self::CACHE_KEY, $data['ips'], false);
+            update_option(self::UPDATE_TIME_KEY, time(), false);
+            $this->save_fetch_status('ok', isset($data['plan']) ? (string)$data['plan'] : null);
+            return count($data['ips']);
+        }
+
+        $this->save_fetch_status('error');
+        return false;
+    }
+
+    /**
+     * 直近の取得結果を残す（v3.5.1〜）。管理画面の表示と、予備の更新の間隔の判断に使う。
+     * status: ok / site_limit / invalid_key / rate_limit / error。plan は成功したときだけ更新する。
+     */
+    private function save_fetch_status($status, $plan = null) {
+        $saved = get_option(self::FETCH_STATUS_KEY, []);
+        $saved = is_array($saved) ? $saved : [];
+        $saved['status'] = $status;
+        $saved['at'] = time();
+        if ($plan !== null) {
+            $saved['plan'] = $plan;
+        } elseif ($status === 'invalid_key') {
+            unset($saved['plan']);
+        }
+        update_option(self::FETCH_STATUS_KEY, $saved, false);
+    }
+
+    /**
+     * IPチェックと遮断実行
+     */
+    public function check_and_block() {
+        // admin-ajax.php / admin-post.php でも is_admin() は true になる。ここは未ログインで叩ける
+        // 主要な攻撃経路なので、管理画面のページ表示だけを除外する（ブロック対象IPの素通りを防ぐ）。
+        $is_ajax = defined('DOING_AJAX') && DOING_AJAX;
+        $is_admin_post = basename(hikosachi_server_value('SCRIPT_NAME')) === 'admin-post.php';
+        if ((is_admin() && !$is_ajax && !$is_admin_post) || (defined('WP_CLI') && WP_CLI) || (defined('DOING_CRON') && DOING_CRON)) {
+            return;
+        }
+
+        // Application Password 等で認証済みの REST API リクエストは信頼できる呼び出し元と
+        // みなしブロック対象外にする（is_user_logged_in() は determine_current_user 経由で
+        // Basic 認証のアプリケーションパスワードも解決する）。通常のフロントエンド閲覧には
+        // 引き続きIPブロックを適用し、REST API 経由（CI/CD 等のサーバー間連携）に限定する。
+        // このフックは init で発火するため REST_REQUEST 定数（parse_request で確定）はまだ
+        // 未定義のことが多く、URL プレフィックスでの判定を主に使う。
+        $is_rest_request = (defined('REST_REQUEST') && REST_REQUEST)
+            || (function_exists('rest_get_url_prefix')
+                && strpos(hikosachi_server_value('REQUEST_URI'), '/' . rest_get_url_prefix()) !== false);
+
+        // 購読者等の低権限アカウントでは対象外にしない（漏洩した低権限アカウントの
+        // パスワードだけではブロックを回避できないようにする）。
+        // admin-ajax.php / admin-post.php も同様（記事編集中の自動保存・heartbeat 等を止めないため）。
+        if (($is_rest_request || $is_ajax || $is_admin_post) && is_user_logged_in() && current_user_can('edit_posts')) {
+            return;
+        }
+
+        $ip = $this->get_client_ip();
+
+        if (empty($ip)) return;
+
+        $blocked_ips = get_option(self::CACHE_KEY, []);
+        if (empty($blocked_ips)) return;
+        
+        if (in_array($ip, $blocked_ips, true)) {
+            // 無料ユーザーもブロックはするが、通報はしない（信頼性担保）
+            if (!empty($this->token)) {
+                $this->send_report($ip, 'blocked_hit');
+            }
+            
+            hikosachi_forbidden(__('Access denied. Your IP address has been blocked by Hikosachi Protector.', 'hikosachi-protector'));
+        }
+    }
+
+    /**
+     * 日本の IP 範囲を取得して保存する（v3.5.0〜。Professional 以上）。
+     * @return string 'ok'（更新した）/ 'not_modified'（変更なし）/ 'forbidden'（キー無効・Free プラン）/ 'error'
+     */
+    public function fetch_country_ranges() {
+        if (empty($this->token)) return 'forbidden';
+
+        $saved = get_option(self::COUNTRY_RANGES_KEY, []);
+        $headers = ['Authorization' => 'Bearer ' . $this->token];
+        if (!empty($saved['etag']) && !empty($saved['v4'])) {
+            $headers['If-None-Match'] = $saved['etag'];
+        }
+        $response = wp_remote_get(self::COUNTRY_RANGES_URL, [
+            'timeout' => 15,
+            'headers' => $headers,
+            'user-agent' => self::user_agent(),
+        ]);
+        if (is_wp_error($response)) {
+            return 'error';
+        }
+
+        $code = wp_remote_retrieve_response_code($response);
+        if ($code === 304) {
+            $saved['fetched_at'] = time();
+            update_option(self::COUNTRY_RANGES_KEY, $saved, false);
+            return 'not_modified';
+        }
+        if ($code === 403) {
+            // 契約が終わった・Free プランになった。範囲を消すと check_country_access() は何も止めなくなる
+            delete_option(self::COUNTRY_RANGES_KEY);
+            return 'forbidden';
+        }
+        $data = json_decode(wp_remote_retrieve_body($response), true);
+        // 壊れた・極端に少ないデータで締め出さないよう、形と件数を確かめてから置き換える
+        if ($code !== 200 || !is_array($data) || !self::valid_ranges($data, 'v4', 8, 1000) || !self::valid_ranges($data, 'v6', 32, 0)) {
+            return 'error';
+        }
+        update_option(self::COUNTRY_RANGES_KEY, [
+            'v4' => $data['v4'],
+            'v6' => $data['v6'],
+            'serial' => isset($data['serial']) ? (string)$data['serial'] : '',
+            'etag' => (string)wp_remote_retrieve_header($response, 'etag'),
+            'fetched_at' => time(),
+        ], false);
+        return 'ok';
+    }
+
+    private static function valid_ranges($data, $key, $hexLen, $min) {
+        if (!isset($data[$key]) || !is_array($data[$key]) || count($data[$key]) < $min) return false;
+        foreach ($data[$key] as $r) {
+            if (!is_array($r) || count($r) !== 2 || !is_string($r[0]) || !is_string($r[1])
+                || strlen($r[0]) !== $hexLen || strlen($r[1]) !== $hexLen || !ctype_xdigit($r[0] . $r[1])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * $ip が日本の範囲に含まれるか。範囲を取得していないときは null（判定できない）。
+     * 範囲は 16 進表記の [開始, 終了] を開始順に並べたもの（重なりなし）なので二分探索する。
+     */
+    public function is_japan_ip($ip) {
+        $ranges = get_option(self::COUNTRY_RANGES_KEY, []);
+        if (empty($ranges['v4'])) return null;
+        $bin = @inet_pton($ip);
+        if ($bin === false) return null;
+        if (strlen($bin) === 16 && strncmp($bin, str_repeat("\x00", 10) . "\xff\xff", 12) === 0) {
+            $bin = substr($bin, 12); // ::ffff:1.2.3.4 は IPv4 として見る
+        }
+        $list = strlen($bin) === 4 ? $ranges['v4'] : (isset($ranges['v6']) ? $ranges['v6'] : []);
+        $hex = bin2hex($bin);
+        $lo = 0;
+        $hi = count($list) - 1;
+        while ($lo <= $hi) {
+            $mid = intdiv($lo + $hi, 2);
+            if (strcmp($hex, $list[$mid][0]) < 0) {
+                $hi = $mid - 1;
+            } elseif (strcmp($hex, $list[$mid][1]) > 0) {
+                $lo = $mid + 1;
+            } else {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 設定の「日本以外から許可する IP」（1 行に 1 つ、IP または CIDR）に $ip が含まれるか */
+    public function is_country_allowlisted($ip, $allowText) {
+        foreach (preg_split('/\r?\n/', (string)$allowText) as $line) {
+            $line = trim($line);
+            if ($line === '') continue;
+            if (strpos($line, '/') !== false ? $this->ip_in_cidr($ip, $line) : @inet_pton($line) === @inet_pton($ip)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 日本以外からのアクセスを通してよいか。止めるのは日本の範囲を取得済みで、かつ日本と判定できなかったときだけ
+     * （範囲がない・IP が取れない＝判定できないときは通す。誤って管理者を締め出さないため）。
+     */
+    public function is_country_access_allowed($ip, $allowText) {
+        if ($ip === '') return true;
+        $server_addr = hikosachi_server_value('SERVER_ADDR');
+        if ($server_addr !== '' && @inet_pton($server_addr) === @inet_pton($ip)) return true; // サイト自身からの接続
+        if ($this->is_country_allowlisted($ip, $allowText)) return true;
+        return $this->is_japan_ip($ip) !== false;
+    }
+
+    /**
+     * 管理画面（wp-admin）とログイン画面（wp-login.php）への日本以外からのアクセスを 403 にする（v3.5.0〜）。
+     * 呼び出し側で「設定で有効・API キーあり・HIKOSACHI_DISABLE_COUNTRY_LIMIT 未定義」を確かめてから呼ぶ。
+     * admin-ajax.php・admin-post.php・REST API はサイトの表側の機能（フォーム・検索・決済連携等）も使うので対象外。
+     */
+    public function check_country_access($allowText) {
+        if ((defined('WP_CLI') && WP_CLI) || (defined('DOING_CRON') && DOING_CRON) || (defined('DOING_AJAX') && DOING_AJAX)) {
+            return;
+        }
+        $script = basename(hikosachi_server_value('SCRIPT_NAME'));
+        if ($script === 'admin-post.php') return;
+        // パスワード保護された記事のパスワード入力は訪問者が使うので止めない
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only compared with a fixed value to skip the check; WordPress core verifies the request itself.
+        $action = isset($_REQUEST['action']) ? sanitize_key(wp_unslash($_REQUEST['action'])) : '';
+        if ($script === 'wp-login.php' && $action === 'postpass') return;
+
+        $ip = $this->get_client_ip();
+        if ($this->is_country_access_allowed($ip, $allowText)) return;
+
+        // 海外の方にも読めるよう、サイトの言語の文に英語を添える（英語のサイトでは同じ文を 2 回出さない）
+        $message = __('This page is only available from Japan.', 'hikosachi-protector');
+        $english = 'This page is only available from Japan.';
+        hikosachi_forbidden($message === $english ? $message : $message . ' / ' . $english);
+    }
+
+    /**
+     * 通報送信（Proユーザーのみ許可）
+     */
+    public function send_report($ip, $type) {
+        if (empty($this->token)) return; // キーなしユーザーは送信不可
+
+        $body = [
+            'key'  => $this->token,
+            'ip'   => $ip,
+            'type' => $type,
+            // REQUEST_URI はサブディレクトリ（/blog 等）を含むので、home_url() の後ろに足すと
+            // /blog/blog/... と二重になる。scheme + host（+ port）だけを home_url() から取る。
+            'url'  => $this->site_origin() . hikosachi_server_value('REQUEST_URI'),
+            'ua'   => hikosachi_server_value('HTTP_USER_AGENT'),
+        ];
+
+        wp_remote_post(self::REPORT_URL, [
+            'body' => $body,
+            'timeout' => 0.5,
+            'blocking' => false,
+        ]);
+    }
+
+    /**
+     * インストール済みのプラグイン/テーマの一覧を送る（v3.4.0〜。「脆弱性のお知らせを受け取る」を有効にした場合のみ呼ばれる）。
+     * Hikosachi 側で脆弱性データベースと照合し、影響があればメールとマイページで知らせる。
+     * 送るのはサイトの構成情報（slug・版・有効/無効、WordPress と PHP の版、サイト URL）だけで、訪問者や会員の情報は含まない。
+     * @return bool 受け付けられたら true
+     */
+    public function send_inventory() {
+        if (empty($this->token)) return false;
+
+        update_option(self::INVENTORY_ATTEMPT_KEY, time(), false); // 失敗しても予備の送信を連続させないため
+        $body = array_merge(['key' => $this->token], self::collect_inventory());
+        $response = wp_remote_post(self::INVENTORY_URL, [
+            'body' => wp_json_encode($body),
+            'headers' => ['Content-Type' => 'application/json'],
+            'timeout' => 15,
+            'user-agent' => self::user_agent(),
+        ]);
+        if (is_wp_error($response)) {
+            return false;
+        }
+        $ok = wp_remote_retrieve_response_code($response) === 200;
+        if ($ok) update_option(self::INVENTORY_TIME_KEY, time(), false);
+        return $ok;
+    }
+
+    /**
+     * 送る中身。プラグインの slug はフォルダ名（1 ファイルだけのプラグインはファイル名）で、
+     * 脆弱性データベース（Wordfence）の slug と同じ。
+     */
+    public static function collect_inventory() {
+        if (!function_exists('get_plugins')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+        $plugins = [];
+        foreach (get_plugins() as $file => $data) {
+            $dir = dirname($file);
+            $plugins[] = [
+                'slug' => $dir === '.' ? basename($file, '.php') : $dir,
+                'version' => isset($data['Version']) ? $data['Version'] : '',
+                'active' => is_plugin_active($file),
+            ];
+        }
+        $themes = [];
+        $activeThemes = [get_stylesheet(), get_template()];
+        foreach (wp_get_themes() as $slug => $theme) {
+            $themes[] = [
+                'slug' => $slug,
+                'version' => $theme->get('Version'),
+                'active' => in_array($slug, $activeThemes, true),
+            ];
+        }
+        return [
+            'site_url' => home_url(),
+            'wp_version' => get_bloginfo('version'),
+            'php_version' => PHP_VERSION,
+            'plugin_version' => defined('HIKOSACHI_PROTECTOR_VERSION') ? HIKOSACHI_PROTECTOR_VERSION : '',
+            'plugins' => $plugins,
+            'themes' => $themes,
+        ];
+    }
+
+    /**
+     * hikosachi.com はこの形式（「Hikosachi-WP/版; home_url()」）でサイトを見分け、契約のサイト数を数える
+     * （hikosachi.com の lib/SiteRegistry.php）。形式を変えるときはサーバー側も直す。
+     */
+    private static function user_agent() {
+        return 'Hikosachi-WP/' . HIKOSACHI_PROTECTOR_VERSION . '; ' . home_url();
+    }
+
+    /**
+     * サイトの scheme://host[:port]（パスなし）。Host ヘッダーは偽装できるので home_url() の設定値から取る。
+     */
+    private function site_origin() {
+        $p = wp_parse_url(home_url());
+        if (empty($p['host'])) return home_url();
+        return ($p['scheme'] ?? 'https') . '://' . $p['host'] . (isset($p['port']) ? ':' . $p['port'] : '');
+    }
+
+    // Cloudflare のエッジ（逆プロキシ）の公式レンジ。https://www.cloudflare.com/ips-v4 / ips-v6（2026-10 時点）
+    const CLOUDFLARE_CIDRS = [
+        '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18',
+        '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17',
+        '162.158.0.0/15', '104.16.0.0/13', '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+        '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32',
+        '2a06:98c0::/29', '2c0f:f248::/32',
+    ];
+
+    /**
+     * CF-Connecting-IP を信頼してよい接続か。接続元（REMOTE_ADDR）が Cloudflare のエッジ、
+     * またはプライベート/ループバック（同じ環境内のリバースプロキシ）の場合だけ true。
+     * それ以外は Cloudflare を通らない直接接続なので、ヘッダは攻撃者が自由に付けられる
+     * （遮断リストに載った IP がヘッダ 1 つで遮断をすり抜けられる）。
+     */
+    private function trust_cf_header($remote) {
+        if (stripos((string)$remote, '::ffff:') === 0 && filter_var(substr($remote, 7), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) $remote = substr($remote, 7);
+        if (filter_var($remote, FILTER_VALIDATE_IP) === false) return false;
+        if (filter_var($remote, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) return true;
+        foreach (self::CLOUDFLARE_CIDRS as $cidr) {
+            if ($this->ip_in_cidr($remote, $cidr)) return true;
+        }
+        return false;
+    }
+
+    private function ip_in_cidr($ip, $cidr) {
+        list($subnet, $bits) = explode('/', $cidr, 2);
+        $ipB = @inet_pton($ip);
+        $subB = @inet_pton($subnet);
+        if ($ipB === false || $subB === false || strlen($ipB) !== strlen($subB)) return false;
+        $bits = (int)$bits;
+        $bytes = intdiv($bits, 8);
+        $rem = $bits % 8;
+        if ($bytes && strncmp($ipB, $subB, $bytes) !== 0) return false;
+        if ($rem) {
+            $mask = (0xff << (8 - $rem)) & 0xff;
+            if ((ord($ipB[$bytes]) & $mask) !== (ord($subB[$bytes]) & $mask)) return false;
+        }
+        return true;
+    }
+
+    public function get_client_ip() {
+        $candidates = [];
+        $remote = hikosachi_server_value('REMOTE_ADDR');
+
+        // Cloudflare 配下では実訪問者 IP。ただし Cloudflare（または内部プロキシ）経由の接続のときだけ使う。
+        $cf = hikosachi_server_value('HTTP_CF_CONNECTING_IP');
+        if ($cf !== '' && $this->trust_cf_header($remote)) {
+            $candidates[] = trim($cf);
+        }
+        // X-Forwarded-For は攻撃者が任意に設定でき、そのまま信頼すると
+        // 任意 IP を通報・遮断させられる。信頼できるプロキシ構成のサイトのみ
+        // wp-config.php で define('HIKOSACHI_TRUST_XFF', true) して有効化する。
+        $xff = hikosachi_server_value('HTTP_X_FORWARDED_FOR');
+        if (defined('HIKOSACHI_TRUST_XFF') && HIKOSACHI_TRUST_XFF && $xff !== '') {
+            $candidates[] = trim(explode(',', $xff)[0]);
+        }
+        $candidates[] = $remote;
+
+        foreach ($candidates as $ip) {
+            $validated = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+            if ($validated !== false) {
+                return $validated;
+            }
+        }
+
+        return '';
+    }
+}
