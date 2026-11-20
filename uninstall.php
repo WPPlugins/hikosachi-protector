@@ -18,6 +18,10 @@ $hikosachi_options = [
     'hikosachi_fallback_lock',
     'hikosachi_vuln_notice_dismissed',
     'hikosachi_setup_notice_dismissed',
+    'hikosachi_plans_notice_dismissed',
+    'hikosachi_integrity_result',
+    'hikosachi_integrity_admins',
+    'hikosachi_integrity_notice_dismissed',
     'hikosachi_settings_version',
 ];
 foreach ($hikosachi_options as $hikosachi_option) {
@@ -27,3 +31,4 @@ delete_transient('hikosachi_cron_probe');
 wp_clear_scheduled_hook('hikosachi_daily_update');
 wp_clear_scheduled_hook('hikosachi_inventory_sync');
 wp_clear_scheduled_hook('hikosachi_inventory_sync', ['changed']);
+wp_clear_scheduled_hook('hikosachi_integrity_check');

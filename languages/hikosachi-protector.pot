@@ -486,3 +486,130 @@ msgstr ""
 #: hikosachi-seal.php:26
 msgid "Protected by Hikosachi"
 msgstr ""
+
+#: hikosachi-admin.php
+msgid "What the Professional plan adds"
+msgstr ""
+
+#: hikosachi-admin.php
+msgid "The full blocklist, including attack sources detected by the Hikosachi network, updated every hour"
+msgstr ""
+
+#: hikosachi-admin.php
+msgid "Vulnerability alerts for the plugins and themes you use, by email and on your member page"
+msgstr ""
+
+#: hikosachi-admin.php
+msgid "Restricting the dashboard and login page to access from Japan"
+msgstr ""
+
+#: hikosachi-admin.php
+msgid "See plans and prices"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Administrators added since you last reviewed"
+msgstr ""
+
+#: hikosachi-integrity.php
+#, php-format
+msgid "Administrators removed since you last reviewed: %s"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Check once a day for changed WordPress files, executable files in uploads, and new administrators"
+msgstr ""
+
+
+#: hikosachi-integrity.php
+msgid "File and administrator check"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Hikosachi: the file and administrator check found items to review."
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Last check:"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Mark the administrators as reviewed"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Missing WordPress files"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Modified WordPress files"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Nothing to review was found."
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Run the check now"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "See the results"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Some hosts and plugins change WordPress files or place PHP files in uploads for legitimate reasons. Nothing is deleted or blocked by this check. If you find something you do not recognise, ask your host or a security professional."
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "The first check has not run yet."
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "The official checksums of WordPress could not be downloaded, so the WordPress files were not checked this time."
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "They are not always signs of an attack, but please check them."
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Unknown PHP files in the WordPress folders"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "WordPress files are compared with the official checksums downloaded from api.wordpress.org. The results stay on this site and are not sent to hikosachi.com. Nothing is deleted or blocked."
+msgstr ""
+
+#: hikosachi-integrity.php
+#, php-format
+msgid "and %s more"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "The checksums for your language version of WordPress were not available, so changed files were not checked. Missing and unknown files were checked."
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "WordPress files that could not be read"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "The uploads folder could not be found, so it was not checked."
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Executable files and PHP settings in the uploads folder"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "The current administrators were saved as the starting point. Please make sure you recognise all of them:"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Current administrators"
+msgstr ""
+
+#: hikosachi-integrity.php
+msgid "Not everything could be checked this time (some folders or files could not be read, the check reached its time or file limit, or the official checksums were not available)."
+msgstr ""

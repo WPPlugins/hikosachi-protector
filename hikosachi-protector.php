@@ -3,7 +3,7 @@
  * Plugin Name:       Hikosachi Protector
  * Plugin URI:        https://hikosachi.com/
  * Description:       Blocks malicious IP addresses using Hikosachi, a threat intelligence network that shares attacks detected on participating WordPress sites.
- * Version:           3.6.1
+ * Version:           3.7.0
  * Requires at least: 5.6
  * Requires PHP:      7.0
  * Author:            inexio
@@ -15,16 +15,19 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('HIKOSACHI_PROTECTOR_VERSION', '3.6.1');
+define('HIKOSACHI_PROTECTOR_VERSION', '3.7.0');
 define('HIKOSACHI_PROTECTOR_FILE', __FILE__);
 
 require_once __DIR__ . '/hikosachi-client.php';
 require_once __DIR__ . '/hikosachi-cron-diagnosis.php';
 require_once __DIR__ . '/hikosachi-admin.php';
 require_once __DIR__ . '/hikosachi-seal.php';
+require_once __DIR__ . '/hikosachi-integrity.php';
 
-// v3.6.1〜：WordPress.org の日本語の言語パックができるまで、同梱の日本語訳（languages/）を読み込む。
-// 言語パック（wp-content/languages/plugins/）がある場合は WordPress がそちらを優先する。言語パックができたらこの読み込みと同梱をやめる。
+// v3.6.1〜：同梱の日本語訳（languages/）を読み込む。
+// 言語パック（wp-content/languages/plugins/）がある場合は WordPress がそちらだけを読み、同梱の訳は使わない
+// （2026-11-20 に WordPress 7.1.5 で確認。言語パックに無い文言は英語になる）。同梱の訳は、言語パックが入らないサイト向けの予備。
+// 同梱の訳は translate.wordpress.org で承認された訳と同じ内容に揃える（版を上げるときに同期する）。
 add_action('init', function() {
     load_plugin_textdomain('hikosachi-protector', false, dirname(plugin_basename(__FILE__)) . '/languages');
 }, 0);
@@ -192,6 +195,7 @@ register_activation_hook(__FILE__, function() {
 register_deactivation_hook(__FILE__, function() {
     wp_clear_scheduled_hook(Hikosachi_Client::CRON_HOOK);
     wp_clear_scheduled_hook(Hikosachi_Client::INVENTORY_HOOK);
+    wp_clear_scheduled_hook(HIKOSACHI_INTEGRITY_HOOK);
 });
 
 add_action('admin_init', function() {

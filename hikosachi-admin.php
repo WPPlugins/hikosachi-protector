@@ -42,7 +42,7 @@ function hikosachi_sanitize_options($input) {
     if (!is_array($input)) return [];
 
     $output = [];
-    foreach (['free_mode', 'show_badge', 'vuln_alert'] as $key) {
+    foreach (['free_mode', 'show_badge', 'vuln_alert', 'integrity'] as $key) {
         if (!empty($input[$key])) $output[$key] = 1;
     }
     $output['badge_position'] = (isset($input['badge_position']) && $input['badge_position'] === 'left') ? 'left' : 'right';
@@ -148,7 +148,10 @@ add_action('admin_init', function() {
     if (!isset($_GET['hikosachi_dismiss']) || !current_user_can('manage_options')) return;
     check_admin_referer('hikosachi_dismiss_notice');
     $notice = sanitize_key(wp_unslash($_GET['hikosachi_dismiss']));
-    if (in_array($notice, ['setup', 'vuln'], true)) {
+    if ($notice === 'integrity') {
+        // ファイルと管理者の確認：閉じた時点の結果を覚え、内容が変わったらまた出す
+        update_option(HIKOSACHI_INTEGRITY_DISMISSED, hikosachi_integrity_signature(get_option(HIKOSACHI_INTEGRITY_RESULT)), false);
+    } elseif (in_array($notice, ['setup', 'vuln', 'plans'], true)) {
         update_option('hikosachi_' . $notice . '_notice_dismissed', 1, false);
     }
     wp_safe_redirect(remove_query_arg(['hikosachi_dismiss', '_wpnonce']));
@@ -278,6 +281,9 @@ function hikosachi_render_settings() {
             <?php endif; ?>
         </div>
 
+        <?php hikosachi_render_plan_card($enabled, $current_token, $fetch_status); ?>
+        <?php hikosachi_render_integrity_card(); ?>
+
         <form method="post" action="options.php" style="margin-top: 20px;">
             <?php settings_fields('hikosachi_options_group'); ?>
             <table class="form-table" role="presentation">
@@ -285,9 +291,35 @@ function hikosachi_render_settings() {
                 <?php hikosachi_render_badge_row($options); ?>
                 <?php hikosachi_render_vuln_row($current_token, $options); ?>
                 <?php hikosachi_render_country_row($current_token, $options); ?>
+                <?php hikosachi_render_integrity_row($options); ?>
             </table>
             <?php submit_button(); ?>
         </form>
+    </div>
+    <?php
+}
+
+/**
+ * 無料で使っているサイトに、有料プランで増えることを設定画面の中だけで案内する（Issue #50）。
+ * 「今後表示しない」で消せる。他の画面には出さない（WordPress.org の規約 11）
+ */
+function hikosachi_render_plan_card($enabled, $current_token, $fetch_status) {
+    if (!$enabled || get_option('hikosachi_plans_notice_dismissed')) return;
+    $plan = isset($fetch_status['plan']) ? (string)$fetch_status['plan'] : '';
+    if ($current_token !== '' && $plan !== 'free') return;
+    $dismiss = wp_nonce_url(add_query_arg('hikosachi_dismiss', 'plans'), 'hikosachi_dismiss_notice');
+    ?>
+    <div class="card" style="max-width: 640px; padding: 12px 20px; margin-top: 20px;">
+        <h2><?php esc_html_e('What the Professional plan adds', 'hikosachi-protector'); ?></h2>
+        <ul style="list-style: disc; padding-left: 20px;">
+            <li><?php esc_html_e('The full blocklist, including attack sources detected by the Hikosachi network, updated every hour', 'hikosachi-protector'); ?></li>
+            <li><?php esc_html_e('Vulnerability alerts for the plugins and themes you use, by email and on your member page', 'hikosachi-protector'); ?></li>
+            <li><?php esc_html_e('Restricting the dashboard and login page to access from Japan', 'hikosachi-protector'); ?></li>
+        </ul>
+        <p>
+            <a href="<?php echo esc_url('https://hikosachi.com/#plan-comparison'); ?>" target="_blank" rel="noopener"><?php esc_html_e('See plans and prices', 'hikosachi-protector'); ?></a>
+            &nbsp; <a href="<?php echo esc_url($dismiss); ?>" style="color:#787c82;"><?php esc_html_e('Dismiss', 'hikosachi-protector'); ?></a>
+        </p>
     </div>
     <?php
 }
@@ -369,6 +401,22 @@ function hikosachi_render_connection_rows($current_token, $options) {
                     '<a href="' . esc_url(HIKOSACHI_TERMS_URL) . '" target="_blank" rel="noopener">' . esc_html__('terms of service', 'hikosachi-protector') . '</a>'
                 )); ?>
             </p>
+        </td>
+    </tr>
+    <?php
+}
+
+/** ファイルと管理者の確認（hikosachi-integrity.php）。API キーなしでも使える。hikosachi.com には何も送らない */
+function hikosachi_render_integrity_row($options) {
+    ?>
+    <tr>
+        <th scope="row"><?php esc_html_e('File and administrator check', 'hikosachi-protector'); ?></th>
+        <td>
+            <label for="hikosachi_integrity">
+                <input type="checkbox" id="hikosachi_integrity" name="hikosachi_options[integrity]" value="1" <?php checked(!empty($options['integrity'])); ?>>
+                <?php esc_html_e('Check once a day for changed WordPress files, executable files in uploads, and new administrators', 'hikosachi-protector'); ?>
+            </label>
+            <p class="description"><?php esc_html_e('WordPress files are compared with the official checksums downloaded from api.wordpress.org. The results stay on this site and are not sent to hikosachi.com. Nothing is deleted or blocked.', 'hikosachi-protector'); ?></p>
         </td>
     </tr>
     <?php

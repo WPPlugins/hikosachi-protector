@@ -4,7 +4,7 @@ Tags: security, firewall, ip blocking, brute force, threat intelligence
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 3.6.1
+Stable tag: 3.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,6 +24,7 @@ Hikosachi Protector connects your site to [Hikosachi](https://hikosachi.com/), a
 * **Upload attack detection** – Attempts by visitors (or low-privilege users) to upload PHP files, requests for PHP files under wp-content/uploads, and path traversal patterns are refused.
 * **Vulnerability alerts** (optional, API key required) – Your installed plugin and theme versions are checked against a vulnerability database, and you are notified by email if your site is affected.
 * **Dashboard and login only from Japan** (optional, Professional plan or higher) – Refuses access to wp-admin and wp-login.php from IP addresses outside Japan, with an allowlist for your own addresses.
+* **File and administrator check** (optional, off by default) – Once a day, compares WordPress files with the official checksums, lists PHP and other executable files in the uploads folder, and reports administrators added since you last reviewed. The results stay on your site. It also reports .htaccess or .user.ini files in uploads that make files run as PHP. It cannot check premium plugins that are not on WordPress.org, and it cannot detect an attacker who already has administrator access and marks the results as reviewed. It only reports; nothing is deleted or blocked.
 * **WP-Cron diagnosis** – If scheduled updates stop running, the settings page explains the likely cause (Basic authentication, DISABLE_WP_CRON, WAF, redirects), and the blocklist keeps updating as a backup when the site has visitors.
 * **Site badge** (optional, off by default) – A small "Protected by Hikosachi" badge you can choose to show.
 
@@ -33,6 +34,8 @@ Hikosachi Protector connects your site to [Hikosachi](https://hikosachi.com/), a
 * **API key** – With a Hikosachi account, the site receives the full blocklist and reports the attacks it detects, which improves the list for everyone. Vulnerability alerts and the Japan-only restriction are provided by the service on the plans listed at [hikosachi.com](https://hikosachi.com/).
 
 All code in this plugin is included and active. Paid plans change what the Hikosachi service provides, not what the plugin can do.
+
+The Hikosachi service, its member pages, and support are provided in Japanese, and paid plans are billed in Japanese yen.
 
 == External services ==
 
@@ -64,6 +67,12 @@ This plugin connects to the Hikosachi service (https://hikosachi.com/), operated
 * **Endpoint:** https://hikosachi.com/api/country-ranges.php
 * **When:** When you enable "Allow the dashboard and login only from Japan" and then once a day, only while that option is enabled.
 * **Data sent:** Your API key and a User-Agent header containing the plugin version and your site URL. The ranges are derived from the public allocation records of APNIC.
+
+= 5. WordPress core checksums (WordPress.org, off by default) =
+
+* **Endpoint:** https://api.wordpress.org/core/checksums/1.0/ (through the WordPress function get_core_checksums())
+* **When:** Once a day and when you press "Run the check now" – only after you enable "File and administrator check".
+* **Data sent:** Your WordPress version and locale. Nothing is sent to hikosachi.com. WordPress.org privacy policy: https://wordpress.org/about/privacy/
 
 = Connections to your own site =
 
@@ -107,6 +116,11 @@ All settings, the cached blocklist, and scheduled tasks are removed. Deactivatin
 1. Settings page with the current status, API key, and optional features.
 
 == Changelog ==
+
+= 3.7.0 =
+* New: File and administrator check (optional, off by default). Once a day, WordPress files are compared with the official checksums, executable files in the uploads folder are listed, and new administrators are reported on the settings page. Nothing is sent to hikosachi.com, and nothing is deleted or blocked.
+* When the site uses the free public blocklist, the settings page shows what the Professional plan adds, with a link to the plans. It can be dismissed and is not shown on other screens.
+* The bundled Japanese translation now matches the translation approved on translate.wordpress.org.
 
 = 3.6.1 =
 * The Japanese translation is bundled so that Japanese sites keep a Japanese interface until the language pack is available.
