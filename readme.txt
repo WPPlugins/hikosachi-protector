@@ -4,7 +4,7 @@ Tags: security, firewall, ip blocking, brute force, threat intelligence
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 3.7.0
+Stable tag: 3.8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -53,8 +53,8 @@ This plugin connects to the Hikosachi service (https://hikosachi.com/), operated
 = 2. Attack reports (API key only) =
 
 * **Endpoint:** https://hikosachi.com/api/report.php
-* **When:** When the plugin detects a failed login, a failed Application Password authentication, a request to xmlrpc.php, an upload attack pattern, or an access from a blocked IP address.
-* **Data sent:** Your API key, the IP address of the request, the attack type, the requested URL (including its query string), and the User-Agent of the request. Reported IP addresses are evaluated and may be added to the blocklist shared with other users. Usernames, passwords, and information about members or customers are not sent.
+* **When:** The plugin counts failed logins, failed Application Password authentications, requests to xmlrpc.php, upload attack patterns, and accesses from blocked IP addresses, and sends them together with the hourly blocklist update. Until then they are stored in your site's database (only the items listed below, for up to 24 hours).
+* **Data sent:** Your API key, a User-Agent header containing the plugin version and your site URL, and for each IP address and attack type: the IP address, the attack type, the number of times it was detected, the time of the last detection, and the requested URL (including its query string) and User-Agent of the last request. Reported IP addresses are evaluated and may be added to the blocklist shared with other users. Usernames, passwords, and information about members or customers are not sent.
 
 = 3. Vulnerability alerts (API key only, off by default) =
 
@@ -116,6 +116,12 @@ All settings, the cached blocklist, and scheduled tasks are removed. Deactivatin
 1. Settings page with the current status, API key, and optional features.
 
 == Changelog ==
+
+= 3.8.0 =
+* Attack reports are now counted on your site and sent together once an hour instead of one request per attack. This greatly reduces the number of connections to hikosachi.com on sites under heavy attack.
+* If a connection to hikosachi.com fails or is refused before it reaches the service (for example, by a firewall at the hosting company), it is retried once over IPv4.
+* When the hosting company or a firewall blocks the connection, the settings page now says so instead of reporting that the API key is invalid.
+* The saved IP ranges for Japan are no longer deleted when the connection is blocked before it reaches the service.
 
 = 3.7.0 =
 * New: File and administrator check (optional, off by default). Once a day, WordPress files are compared with the official checksums, executable files in the uploads folder are listed, and new administrators are reported on the settings page. Nothing is sent to hikosachi.com, and nothing is deleted or blocked.

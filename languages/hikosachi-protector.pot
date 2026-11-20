@@ -613,3 +613,7 @@ msgstr ""
 #: hikosachi-integrity.php
 msgid "Not everything could be checked this time (some folders or files could not be read, the check reached its time or file limit, or the official checksums were not available)."
 msgstr ""
+
+#: hikosachi-admin.php
+msgid "The connection to hikosachi.com was refused by a firewall before it reached the service (this is not a problem with your API key). It will retry automatically. If this continues, please contact Hikosachi support."
+msgstr ""

@@ -23,6 +23,8 @@ $hikosachi_options = [
     'hikosachi_integrity_admins',
     'hikosachi_integrity_notice_dismissed',
     'hikosachi_settings_version',
+    'hikosachi_report_queue',
+    'hikosachi_report_sending',
 ];
 foreach ($hikosachi_options as $hikosachi_option) {
     delete_option($hikosachi_option);

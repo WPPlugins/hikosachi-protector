@@ -1,7 +1,12 @@
 <?php
 /**
  * hikosachi-client.php - Hikosachi Client Library
- * v3.6.1 (WordPress Native)
+ * v3.8.0 (WordPress Native)
+ *
+ * v3.8.0: 通報を 1 件ずつ送るのをやめ、「IP×種類」の回数をサイトに貯めて 1 時間に 1 回まとめて送る（flush_reports()）。
+ *         hikosachi.com への通信が、通信失敗か API の JSON でない 403（ホスティング側の遮断）になったら、
+ *         IPv4 に限定して 1 回だけやり直す（remote()）。それでも遮断されたら「キー無効」ではなく「遮断」と表示する。
+ *         2026-11 に、同じ IPv6 /64 の 2 サイトからの通信がホスティング側で遮断され、リストの取得が止まったため。
  *
  * v3.6.1: WordPress.org の言語パックができるまで、同梱の日本語訳を読み込む（最初の公開版）。
  * v3.6.0: WordPress.org の審査基準に合わせた。文言を翻訳できる形に（英語が元・日本語は翻訳）、遮断画面は wp_die()、
@@ -56,6 +61,13 @@ class Hikosachi_Client {
     const COUNTRY_RANGES_KEY = 'hikosachi_country_ranges';
     const FETCH_STATUS_KEY = 'hikosachi_fetch_status';
     const INVENTORY_ATTEMPT_KEY = 'hikosachi_inventory_attempt';
+    const API_HOST = 'hikosachi.com';
+
+    // 送る前の通報（v3.8.0〜）。「種類|IP」をキーに回数・最後の URL・UA・時刻を持つ
+    const REPORT_QUEUE_KEY = 'hikosachi_report_queue';
+    const REPORT_SENDING_KEY = 'hikosachi_report_sending'; // 送信中の分。送り終える前に処理が止まっても次回に送る
+    const REPORT_QUEUE_MAX = 200;  // これ以上の IP×種類は数えない（攻撃のたびに読み書きするので小さく保つ）
+    const REPORT_COUNT_MAX = 30;   // hikosachi.com は 1 サイトが同じ IP を 1 日に 30 回までしか保存しない
 
     private $token;
 
@@ -75,7 +87,7 @@ class Hikosachi_Client {
             $url = add_query_arg('key', $this->token, $url);
         }
         
-        $response = wp_remote_get($url, [
+        $response = self::remote('GET', $url, [
             'timeout' => 15,
             'user-agent' => self::user_agent()
         ]);
@@ -90,9 +102,12 @@ class Hikosachi_Client {
         $data = json_decode($body, true);
 
         if ($code !== 200 || empty($body)) {
-            // 403 はキーが無効なときと、契約のサイト数の上限に達したときの両方で返る（本文の error で見分ける）
+            // 403 はキーが無効なときと、契約のサイト数の上限に達したときの両方で返る（本文の error で見分ける）。
+            // feed.php の 403 は必ず JSON。JSON でない 403 は hikosachi.com より手前（ホスティングの WAF 等）で止められている
             $error = is_array($data) && isset($data['error']) ? (string)$data['error'] : '';
-            if ($code === 403 && stripos($error, 'site limit') !== false) {
+            if ($code === 403 && !is_array($data)) {
+                $this->save_fetch_status('blocked');
+            } elseif ($code === 403 && stripos($error, 'site limit') !== false) {
                 $this->save_fetch_status('site_limit');
             } elseif ($code === 403) {
                 $this->save_fetch_status('invalid_key');
@@ -117,7 +132,7 @@ class Hikosachi_Client {
 
     /**
      * 直近の取得結果を残す（v3.5.1〜）。管理画面の表示と、予備の更新の間隔の判断に使う。
-     * status: ok / site_limit / invalid_key / rate_limit / error。plan は成功したときだけ更新する。
+     * status: ok / site_limit / invalid_key / rate_limit / blocked（v3.8.0〜）/ error。plan は成功したときだけ更新する。
      */
     private function save_fetch_status($status, $plan = null) {
         $saved = get_option(self::FETCH_STATUS_KEY, []);
@@ -190,7 +205,7 @@ class Hikosachi_Client {
         if (!empty($saved['etag']) && !empty($saved['v4'])) {
             $headers['If-None-Match'] = $saved['etag'];
         }
-        $response = wp_remote_get(self::COUNTRY_RANGES_URL, [
+        $response = self::remote('GET', self::COUNTRY_RANGES_URL, [
             'timeout' => 15,
             'headers' => $headers,
             'user-agent' => self::user_agent(),
@@ -204,6 +219,10 @@ class Hikosachi_Client {
             $saved['fetched_at'] = time();
             update_option(self::COUNTRY_RANGES_KEY, $saved, false);
             return 'not_modified';
+        }
+        if ($code === 403 && !self::is_api_json($response)) {
+            // hikosachi.com より手前で止められた。契約の状態は分からないので、保存した範囲はそのまま使う（v3.8.0〜）
+            return 'error';
         }
         if ($code === 403) {
             // 契約が終わった・Free プランになった。範囲を消すと check_country_access() は何も止めなくなる
@@ -315,26 +334,138 @@ class Hikosachi_Client {
     }
 
     /**
-     * 通報送信（Proユーザーのみ許可）
+     * 通報（API キーがあるサイトのみ）。v3.8.0〜はその場では送らず、「種類|IP」ごとに回数を数えて貯め、
+     * 毎時の更新で flush_reports() がまとめて送る（1 件ずつだと 1 日 2 万件を超えるサイトがあり、
+     * ホスティング側で送信元が遮断されたため）。貯めるのは IP・種類・回数・最後の URL と UA・時刻だけ。
+     * 同時に来たリクエストどうしで回数が少し数え漏れることがある（正確な回数は要らないので許容する）。
      */
     public function send_report($ip, $type) {
-        if (empty($this->token)) return; // キーなしユーザーは送信不可
+        if (empty($this->token) || $ip === '') return; // キーなしユーザーは送信不可
 
-        $body = [
-            'key'  => $this->token,
-            'ip'   => $ip,
-            'type' => $type,
-            // REQUEST_URI はサブディレクトリ（/blog 等）を含むので、home_url() の後ろに足すと
-            // /blog/blog/... と二重になる。scheme + host（+ port）だけを home_url() から取る。
-            'url'  => $this->site_origin() . hikosachi_server_value('REQUEST_URI'),
-            'ua'   => hikosachi_server_value('HTTP_USER_AGENT'),
-        ];
+        $queue = get_option(self::REPORT_QUEUE_KEY, []);
+        $queue = is_array($queue) ? $queue : [];
+        $id = $type . '|' . $ip;
+        if (isset($queue[$id])) {
+            // これ以上数えても hikosachi.com では保存されない。攻撃が続く間の書き込みを省く
+            if ((int)$queue[$id]['count'] >= self::REPORT_COUNT_MAX) return;
+            $queue[$id]['count'] = (int)$queue[$id]['count'] + 1;
+        } else {
+            if (count($queue) >= self::REPORT_QUEUE_MAX) return;
+            $queue[$id] = ['ip' => $ip, 'type' => $type, 'count' => 1];
+        }
+        // REQUEST_URI はサブディレクトリ（/blog 等）を含むので、home_url() の後ろに足すと
+        // /blog/blog/... と二重になる。scheme + host（+ port）だけを home_url() から取る。
+        $queue[$id]['url'] = substr($this->site_origin() . hikosachi_server_value('REQUEST_URI'), 0, 512);
+        $queue[$id]['ua'] = substr(hikosachi_server_value('HTTP_USER_AGENT'), 0, 255);
+        $queue[$id]['at'] = time();
+        update_option(self::REPORT_QUEUE_KEY, $queue, false);
+    }
 
-        wp_remote_post(self::REPORT_URL, [
-            'body' => $body,
-            'timeout' => 0.5,
-            'blocking' => false,
+    /**
+     * 貯めた通報をまとめて送る（v3.8.0〜。毎時の更新と予備の更新から呼ぶ）。
+     * 通信の失敗・サーバーの一時的な失敗のときは貯めに戻し、次回にまとめて送る。24 時間より古いものは送らない。
+     * @return string 'ok' / 'empty' / 'invalid_key'（捨てた）/ 'rejected'（形が違う。捨てた）/ 'error'（次回に再送）
+     */
+    public function flush_reports() {
+        if (empty($this->token)) {
+            // キーを外したサイトでは送らないので、貯めた分も残さない
+            delete_option(self::REPORT_QUEUE_KEY);
+            delete_option(self::REPORT_SENDING_KEY);
+            return 'empty';
+        }
+        $queue = get_option(self::REPORT_QUEUE_KEY, []);
+        $queue = is_array($queue) ? $queue : [];
+        // 前回、送り終える前に処理が止まった分（タイムアウト等）があれば一緒に送る
+        $sending = get_option(self::REPORT_SENDING_KEY, []);
+        $sending = is_array($sending) ? $sending : [];
+        if (!$queue && !$sending) return 'empty';
+        // 送る分を「送信中」に移してから貯めを消す：送っている間に検知した通報は新しい貯めに入る
+        $items = array_merge(array_values($sending), array_values($queue));
+        update_option(self::REPORT_SENDING_KEY, $items, false);
+        delete_option(self::REPORT_QUEUE_KEY);
+
+        $result = $this->send_report_items($items);
+        delete_option(self::REPORT_SENDING_KEY);
+        return $result;
+    }
+
+    private function send_report_items(array $items) {
+        $now = time();
+        $reports = [];
+        foreach ($items as $r) {
+            if (!is_array($r) || empty($r['ip']) || empty($r['type']) || $now - (int)($r['at'] ?? 0) > DAY_IN_SECONDS) continue;
+            $reports[] = [
+                'ip' => (string)$r['ip'],
+                'type' => (string)$r['type'],
+                'count' => max(1, (int)$r['count']),
+                'url' => (string)($r['url'] ?? ''),
+                'ua' => (string)($r['ua'] ?? ''),
+                'at' => (int)$r['at'],
+            ];
+        }
+        if (!$reports) return 'empty';
+
+        $response = self::remote('POST', self::REPORT_URL, [
+            'body' => wp_json_encode(['key' => $this->token, 'reports' => $reports]),
+            'headers' => ['Content-Type' => 'application/json'],
+            'timeout' => 15,
+            'user-agent' => self::user_agent(),
         ]);
+        $code = is_wp_error($response) ? 0 : (int)wp_remote_retrieve_response_code($response);
+        if ($code === 200) return 'ok';
+        if ($code === 403 && self::is_api_json($response)) return 'invalid_key';
+        // report.php が断った（形が違う・大きすぎる）ものは送り直しても同じ。WAF 等が返した 400/413 は次回に送る
+        if (($code === 400 || $code === 413) && self::is_api_json($response)) return 'rejected';
+        $this->requeue_reports($reports);
+        return 'error';
+    }
+
+    /** 送れなかった通報を、その間に貯まった分と合わせて戻す */
+    private function requeue_reports(array $reports) {
+        $queue = get_option(self::REPORT_QUEUE_KEY, []);
+        $queue = is_array($queue) ? $queue : [];
+        foreach ($reports as $r) {
+            $id = $r['type'] . '|' . $r['ip'];
+            if (isset($queue[$id])) {
+                $queue[$id]['count'] = min(self::REPORT_COUNT_MAX, (int)$queue[$id]['count'] + $r['count']);
+            } elseif (count($queue) < self::REPORT_QUEUE_MAX) {
+                $queue[$id] = $r;
+            }
+        }
+        update_option(self::REPORT_QUEUE_KEY, $queue, false);
+    }
+
+    /**
+     * hikosachi.com への通信（v3.8.0〜）。通信の失敗か、API の JSON でない 403（ホスティングの WAF 等が
+     * IPv6 の送信元を遮断した等）のときは、IPv4 に限定して 1 回だけやり直す。宛先と証明書の確認は変わらない。
+     * curl を使えない環境ではやり直さない（IPv4 に限定できないため）。
+     */
+    private static function remote($method, $url, array $args) {
+        $response = $method === 'POST' ? wp_remote_post($url, $args) : wp_remote_get($url, $args);
+        if (!self::blocked_before_api($response) || !function_exists('curl_init') || !defined('CURL_IPRESOLVE_V4')) {
+            return $response;
+        }
+        $force_v4 = function ($handle, $parsed_args, $request_url) {
+            if (wp_parse_url($request_url, PHP_URL_HOST) === self::API_HOST) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt -- Only sets the IP version on the handle WordPress created for this request (http_api_curl); there is no WordPress API for it.
+                curl_setopt($handle, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+            }
+        };
+        add_action('http_api_curl', $force_v4, 10, 3);
+        $retry = $method === 'POST' ? wp_remote_post($url, $args) : wp_remote_get($url, $args);
+        remove_action('http_api_curl', $force_v4, 10);
+        return $retry;
+    }
+
+    private static function blocked_before_api($response) {
+        // タイムアウトはやり直さない（サーバーが受け付け済みのことがあり、通報が二重に保存されるため）
+        if (is_wp_error($response)) return !preg_match('/cURL error 28|timed out/i', $response->get_error_message());
+        return (int)wp_remote_retrieve_response_code($response) === 403 && !self::is_api_json($response);
+    }
+
+    /** hikosachi.com の API が返した JSON か（API の 403 は必ず JSON の本文を返す） */
+    private static function is_api_json($response) {
+        return is_array(json_decode(wp_remote_retrieve_body($response), true));
     }
 
     /**
@@ -348,7 +479,7 @@ class Hikosachi_Client {
 
         update_option(self::INVENTORY_ATTEMPT_KEY, time(), false); // 失敗しても予備の送信を連続させないため
         $body = array_merge(['key' => $this->token], self::collect_inventory());
-        $response = wp_remote_post(self::INVENTORY_URL, [
+        $response = self::remote('POST', self::INVENTORY_URL, [
             'body' => wp_json_encode($body),
             'headers' => ['Content-Type' => 'application/json'],
             'timeout' => 15,

@@ -135,6 +135,9 @@ function hikosachi_fetch_status_message($status) {
             );
         case 'rate_limit':
             return esc_html__('The daily download limit was exceeded. Downloads resume automatically tomorrow.', 'hikosachi-protector');
+        case 'blocked':
+            // v3.8.0〜：hikosachi.com の API より手前（サーバーのホスティング会社・WAF 等）で 403 になった。IPv4 でのやり直しも失敗
+            return esc_html__('The connection to hikosachi.com was refused by a firewall before it reached the service (this is not a problem with your API key). It will retry automatically. If this continues, please contact Hikosachi support.', 'hikosachi-protector');
         default:
             return esc_html__('Could not connect to hikosachi.com. It will retry automatically. If this continues, please check the network settings of your server.', 'hikosachi-protector');
     }
