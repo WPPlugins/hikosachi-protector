@@ -519,7 +519,7 @@ class Hikosachi_Client {
                 'active' => in_array($slug, $activeThemes, true),
             ];
         }
-        return [
+        $data = [
             'site_url' => home_url(),
             'wp_version' => get_bloginfo('version'),
             'php_version' => PHP_VERSION,
@@ -527,6 +527,12 @@ class Hikosachi_Client {
             'plugins' => $plugins,
             'themes' => $themes,
         ];
+        // v3.9.0〜：「確認結果の件数を Hikosachi に送る」を選んだときだけ、ファイルと管理者の確認の件数を付ける（名前は送らない）
+        if (function_exists('hikosachi_integrity_share_enabled') && hikosachi_integrity_share_enabled()) {
+            $counts = hikosachi_integrity_counts(get_option(HIKOSACHI_INTEGRITY_RESULT));
+            if ($counts !== null) $data['integrity'] = $counts;
+        }
+        return $data;
     }
 
     /**

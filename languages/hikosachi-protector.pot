@@ -578,7 +578,7 @@ msgid "Unknown PHP files in the WordPress folders"
 msgstr ""
 
 #: hikosachi-integrity.php
-msgid "WordPress files are compared with the official checksums downloaded from api.wordpress.org. The results stay on this site and are not sent to hikosachi.com. Nothing is deleted or blocked."
+msgid "WordPress files are compared with the official checksums downloaded from api.wordpress.org. The results stay on this site unless you choose to send the counts below. Nothing is deleted or blocked."
 msgstr ""
 
 #: hikosachi-integrity.php
@@ -616,4 +616,16 @@ msgstr ""
 
 #: hikosachi-admin.php
 msgid "The connection to hikosachi.com was refused by a firewall before it reached the service (this is not a problem with your API key). It will retry automatically. If this continues, please contact Hikosachi support."
+msgstr ""
+
+#: hikosachi-admin.php
+msgid "Send the counts to Hikosachi to include them in the monthly report"
+msgstr ""
+
+#: hikosachi-admin.php
+msgid "Only numbers are sent, together with the vulnerability alerts: changed, missing, and unknown WordPress files, executable files in uploads, and the number of administrators and how it changed. File names and user names are not sent."
+msgstr ""
+
+#: hikosachi-admin.php
+msgid "An API key and \"Vulnerability alerts\" are required."
 msgstr ""

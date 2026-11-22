@@ -6,7 +6,8 @@
  * - WordPress 本体のファイルを WordPress.org の公式チェックサムと照合（改変・欠落・本体のフォルダに紛れた見慣れない PHP）
  * - uploads フォルダの中の PHP などの実行ファイルと、PHP として実行させる設定を含む .htaccess / .user.ini
  * - 管理者アカウントの増減（初回と、利用者が「確認済み」にした時点との比較）
- * 結果はこのサイトの中だけに保存し、hikosachi.com には送らない。
+ * 結果はこのサイトの中だけに保存する。v3.9.0〜、利用者が「確認結果の件数を Hikosachi に送る」を有効にしたときだけ、
+ * 件数（ファイル名・管理者の ID や名前は含めない）を「脆弱性のお知らせ」の一覧と一緒に送り、月次報告書に載せる（初期値は送らない）。
  * WordPress.org に無い有料プラグインや、配布物そのものの差し替えは照合できない（readme に明記）。
  * 共有サーバーでも止まらないよう、見つけたものだけを保持し、件数と時間に上限を設ける。上限や読めないフォルダで
  * 全部を確認できなかったときは「問題なし」と表示しない。
@@ -40,8 +41,40 @@ add_action('admin_init', function() {
 });
 
 add_action(HIKOSACHI_INTEGRITY_HOOK, function() {
-    if (hikosachi_integrity_enabled()) hikosachi_run_integrity_check();
+    if (!hikosachi_integrity_enabled()) return;
+    hikosachi_run_integrity_check();
+    // 送る設定なら、確認した直後の件数を 1 分後の一覧の送信に載せる
+    if (hikosachi_integrity_share_enabled() && function_exists('hikosachi_schedule_inventory_soon')) hikosachi_schedule_inventory_soon();
 });
+
+/** 件数を Hikosachi に送るか（v3.9.0〜。確認・脆弱性のお知らせ・送る、の 3 つが有効なときだけ。初期値は送らない） */
+function hikosachi_integrity_share_enabled() {
+    $options = get_option('hikosachi_options', []);
+    return hikosachi_integrity_enabled() && !empty($options['integrity_share'])
+        && function_exists('hikosachi_vuln_alert_enabled') && hikosachi_vuln_alert_enabled();
+}
+
+/**
+ * 送る件数だけを取り出す。ファイル名・管理者の ID や名前は含めない。確認結果が無ければ null。
+ * 項目は hikosachi.com の lib/SiteIntegrity.php の FIELDS と揃える。
+ */
+function hikosachi_integrity_counts($result) {
+    if (!is_array($result) || empty($result['at'])) return null;
+    $count = function($list) { return is_array($list) && isset($list['count']) ? (int)$list['count'] : 0; };
+    $core = isset($result['core']) && is_array($result['core']) ? $result['core'] : [];
+    $admins = isset($result['admins']) && is_array($result['admins']) ? $result['admins'] : [];
+    return [
+        'at' => (int)$result['at'],
+        'core_modified' => $count(isset($core['modified']) ? $core['modified'] : null),
+        'core_missing' => $count(isset($core['missing']) ? $core['missing'] : null),
+        'core_unknown' => $count(isset($core['unknown']) ? $core['unknown'] : null),
+        'uploads_executable' => $count(isset($result['uploads']) ? $result['uploads'] : null),
+        'admins_total' => isset($admins['count']) ? (int)$admins['count'] : 0,
+        'admins_added' => isset($admins['added']) && is_array($admins['added']) ? count($admins['added']) : 0,
+        'admins_removed' => isset($admins['removed']) ? (int)$admins['removed'] : 0,
+        'incomplete' => hikosachi_integrity_incomplete($result),
+    ];
+}
 
 /** 確認を実行して結果を保存し、返す */
 function hikosachi_run_integrity_check() {

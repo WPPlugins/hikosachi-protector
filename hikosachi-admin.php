@@ -42,7 +42,7 @@ function hikosachi_sanitize_options($input) {
     if (!is_array($input)) return [];
 
     $output = [];
-    foreach (['free_mode', 'show_badge', 'vuln_alert', 'integrity'] as $key) {
+    foreach (['free_mode', 'show_badge', 'vuln_alert', 'integrity', 'integrity_share'] as $key) {
         if (!empty($input[$key])) $output[$key] = 1;
     }
     $output['badge_position'] = (isset($input['badge_position']) && $input['badge_position'] === 'left') ? 'left' : 'right';
@@ -409,7 +409,10 @@ function hikosachi_render_connection_rows($current_token, $options) {
     <?php
 }
 
-/** ファイルと管理者の確認（hikosachi-integrity.php）。API キーなしでも使える。hikosachi.com には何も送らない */
+/**
+ * ファイルと管理者の確認（hikosachi-integrity.php）。API キーなしでも使える。
+ * 件数を送るのは、下の「確認結果の件数を Hikosachi に送る」を選んだときだけ（v3.9.0〜。API キーと脆弱性のお知らせが必要）
+ */
 function hikosachi_render_integrity_row($options) {
     ?>
     <tr>
@@ -419,7 +422,18 @@ function hikosachi_render_integrity_row($options) {
                 <input type="checkbox" id="hikosachi_integrity" name="hikosachi_options[integrity]" value="1" <?php checked(!empty($options['integrity'])); ?>>
                 <?php esc_html_e('Check once a day for changed WordPress files, executable files in uploads, and new administrators', 'hikosachi-protector'); ?>
             </label>
-            <p class="description"><?php esc_html_e('WordPress files are compared with the official checksums downloaded from api.wordpress.org. The results stay on this site and are not sent to hikosachi.com. Nothing is deleted or blocked.', 'hikosachi-protector'); ?></p>
+            <p class="description"><?php esc_html_e('WordPress files are compared with the official checksums downloaded from api.wordpress.org. The results stay on this site unless you choose to send the counts below. Nothing is deleted or blocked.', 'hikosachi-protector'); ?></p>
+            <?php $share_ready = get_option('hikosachi_token', '') !== '' && !empty($options['vuln_alert']); ?>
+            <p style="margin-top:10px;">
+                <label for="hikosachi_integrity_share">
+                    <input type="checkbox" id="hikosachi_integrity_share" name="hikosachi_options[integrity_share]" value="1" <?php checked(!empty($options['integrity_share'])); ?> <?php disabled(!$share_ready); ?>>
+                    <?php esc_html_e('Send the counts to Hikosachi to include them in the monthly report', 'hikosachi-protector'); ?>
+                </label>
+            </p>
+            <p class="description">
+                <?php esc_html_e('Only numbers are sent, together with the vulnerability alerts: changed, missing, and unknown WordPress files, executable files in uploads, and the number of administrators and how it changed. File names and user names are not sent.', 'hikosachi-protector'); ?>
+                <?php if (!$share_ready): ?><br><span style="color:#d63638;"><?php esc_html_e('An API key and "Vulnerability alerts" are required.', 'hikosachi-protector'); ?></span><?php endif; ?>
+            </p>
         </td>
     </tr>
     <?php

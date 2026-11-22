@@ -4,7 +4,7 @@ Tags: security, firewall, ip blocking, brute force, threat intelligence
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 3.8.0
+Stable tag: 3.9.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,7 +24,7 @@ Hikosachi Protector connects your site to [Hikosachi](https://hikosachi.com/), a
 * **Upload attack detection** – Attempts by visitors (or low-privilege users) to upload PHP files, requests for PHP files under wp-content/uploads, and path traversal patterns are refused.
 * **Vulnerability alerts** (optional, API key required) – Your installed plugin and theme versions are checked against a vulnerability database, and you are notified by email if your site is affected.
 * **Dashboard and login only from Japan** (optional, Professional plan or higher) – Refuses access to wp-admin and wp-login.php from IP addresses outside Japan, with an allowlist for your own addresses.
-* **File and administrator check** (optional, off by default) – Once a day, compares WordPress files with the official checksums, lists PHP and other executable files in the uploads folder, and reports administrators added since you last reviewed. The results stay on your site. It also reports .htaccess or .user.ini files in uploads that make files run as PHP. It cannot check premium plugins that are not on WordPress.org, and it cannot detect an attacker who already has administrator access and marks the results as reviewed. It only reports; nothing is deleted or blocked.
+* **File and administrator check** (optional, off by default) – Once a day, compares WordPress files with the official checksums, lists PHP and other executable files in the uploads folder, and reports administrators added since you last reviewed. The results stay on your site unless you choose to send the counts (not file names or user names) to Hikosachi for the monthly report. It also reports .htaccess or .user.ini files in uploads that make files run as PHP. It cannot check premium plugins that are not on WordPress.org, and it cannot detect an attacker who already has administrator access and marks the results as reviewed. It only reports; nothing is deleted or blocked.
 * **WP-Cron diagnosis** – If scheduled updates stop running, the settings page explains the likely cause (Basic authentication, DISABLE_WP_CRON, WAF, redirects), and the blocklist keeps updating as a backup when the site has visitors.
 * **Site badge** (optional, off by default) – A small "Protected by Hikosachi" badge you can choose to show.
 
@@ -61,6 +61,7 @@ This plugin connects to the Hikosachi service (https://hikosachi.com/), operated
 * **Endpoint:** https://hikosachi.com/api/inventory.php
 * **When:** Once a day and about one minute after plugins or themes are installed, updated, activated, deactivated, or deleted – only after you enable "Vulnerability alerts".
 * **Data sent:** Your API key, the site URL, the WordPress, PHP, and plugin versions, and the slug, version, and active state of every installed plugin and theme.
+* **Counts from the file and administrator check (off by default):** Only if you also enable "Send the counts to Hikosachi to include them in the monthly report", the time of the last check and these numbers are added: changed, missing, and unknown WordPress files, executable files in the uploads folder, the number of administrators, and how many were added or removed since you last reviewed, and whether the check could not finish. File names and user names are not sent. The counts are also sent about one minute after each daily check.
 
 = 4. IP ranges for Japan (API key only, off by default) =
 
@@ -72,7 +73,7 @@ This plugin connects to the Hikosachi service (https://hikosachi.com/), operated
 
 * **Endpoint:** https://api.wordpress.org/core/checksums/1.0/ (through the WordPress function get_core_checksums())
 * **When:** Once a day and when you press "Run the check now" – only after you enable "File and administrator check".
-* **Data sent:** Your WordPress version and locale. Nothing is sent to hikosachi.com. WordPress.org privacy policy: https://wordpress.org/about/privacy/
+* **Data sent:** Your WordPress version and locale. WordPress.org privacy policy: https://wordpress.org/about/privacy/
 
 = Connections to your own site =
 
@@ -116,6 +117,9 @@ All settings, the cached blocklist, and scheduled tasks are removed. Deactivatin
 1. Settings page with the current status, API key, and optional features.
 
 == Changelog ==
+
+= 3.9.0 =
+* New option in "File and administrator check": send only the counts (no file names or user names) to Hikosachi so that they appear in the monthly report for your sites. It is off by default and requires an API key and "Vulnerability alerts".
 
 = 3.8.0 =
 * Attack reports are now counted on your site and sent together once an hour instead of one request per attack. This greatly reduces the number of connections to hikosachi.com on sites under heavy attack.

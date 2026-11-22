@@ -3,7 +3,7 @@
  * Plugin Name:       Hikosachi Protector
  * Plugin URI:        https://hikosachi.com/
  * Description:       Blocks malicious IP addresses using Hikosachi, a threat intelligence network that shares attacks detected on participating WordPress sites.
- * Version:           3.8.0
+ * Version:           3.9.0
  * Requires at least: 5.6
  * Requires PHP:      7.0
  * Author:            inexio
@@ -15,7 +15,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('HIKOSACHI_PROTECTOR_VERSION', '3.8.0');
+define('HIKOSACHI_PROTECTOR_VERSION', '3.9.0');
 define('HIKOSACHI_PROTECTOR_FILE', __FILE__);
 
 require_once __DIR__ . '/hikosachi-client.php';
