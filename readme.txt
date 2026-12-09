@@ -4,7 +4,7 @@ Tags: security, firewall, ip blocking, brute force, threat intelligence
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.0
-Stable tag: 3.9.1
+Stable tag: 3.9.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -106,7 +106,7 @@ Add `define( 'HIKOSACHI_DISABLE_COUNTRY_LIMIT', true );` to wp-config.php. The r
 
 = Are logged-in editors blocked? =
 
-Requests to the REST API, admin-ajax.php, and admin-post.php from users who can edit posts are not blocked, so automatic saving and integrations keep working. Low-privilege accounts (such as subscribers) are not exempt.
+Requests to the REST API, admin-ajax.php, and admin-post.php from users who can edit posts are not blocked, so automatic saving and integrations keep working. For the REST API, this applies to users logged in to WordPress and to requests authenticated with an Application Password. Low-privilege accounts (such as subscribers) are not exempt.
 
 = What happens when I delete the plugin? =
 
@@ -117,6 +117,10 @@ All settings, the cached blocklist, and scheduled tasks are removed. Deactivatin
 1. Settings page with the current status, API key, and optional features.
 
 == Changelog ==
+
+= 3.9.2 =
+* Fixed: REST API requests authenticated with an Application Password by a user who can edit posts (for example, publishing from a CI/CD service) were blocked when they came from an IP address on the blocklist. The plugin now checks the Application Password itself, in the same way WordPress does for REST API requests. Requests without valid credentials and requests from users who cannot edit posts are still blocked.
+* A request is now treated as a REST API request only when its path starts with the REST API address of the site (or it uses the rest_route parameter), not when /wp-json appears anywhere in the URL.
 
 = 3.9.1 =
 * When WP-Cron is blocked by Basic authentication, the settings page now shows how to fix it: lines to add to .htaccess or a server cron job, each with a Copy button, and a "Check again" button.

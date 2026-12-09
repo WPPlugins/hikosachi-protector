@@ -159,37 +159,81 @@ class Hikosachi_Client {
             return;
         }
 
-        // Application Password 等で認証済みの REST API リクエストは信頼できる呼び出し元と
-        // みなしブロック対象外にする（is_user_logged_in() は determine_current_user 経由で
-        // Basic 認証のアプリケーションパスワードも解決する）。通常のフロントエンド閲覧には
-        // 引き続きIPブロックを適用し、REST API 経由（CI/CD 等のサーバー間連携）に限定する。
-        // このフックは init で発火するため REST_REQUEST 定数（parse_request で確定）はまだ
-        // 未定義のことが多く、URL プレフィックスでの判定を主に使う。
-        $is_rest_request = (defined('REST_REQUEST') && REST_REQUEST)
-            || (function_exists('rest_get_url_prefix')
-                && strpos(hikosachi_server_value('REQUEST_URI'), '/' . rest_get_url_prefix()) !== false);
-
-        // 購読者等の低権限アカウントでは対象外にしない（漏洩した低権限アカウントの
-        // パスワードだけではブロックを回避できないようにする）。
-        // admin-ajax.php / admin-post.php も同様（記事編集中の自動保存・heartbeat 等を止めないため）。
-        if (($is_rest_request || $is_ajax || $is_admin_post) && is_user_logged_in() && current_user_can('edit_posts')) {
-            return;
-        }
-
         $ip = $this->get_client_ip();
 
         if (empty($ip)) return;
 
         $blocked_ips = get_option(self::CACHE_KEY, []);
-        if (empty($blocked_ips)) return;
-        
-        if (in_array($ip, $blocked_ips, true)) {
-            // 無料ユーザーもブロックはするが、通報はしない（信頼性担保）
-            if (!empty($this->token)) {
-                $this->send_report($ip, 'blocked_hit');
-            }
-            
-            hikosachi_forbidden(__('Access denied. Your IP address has been blocked by Hikosachi Protector.', 'hikosachi-protector'));
+        if (empty($blocked_ips) || !in_array($ip, $blocked_ips, true)) return;
+
+        // 購読者等の低権限アカウントでは対象外にしない（漏洩した低権限アカウントの
+        // パスワードだけではブロックを回避できないようにする）。
+        // admin-ajax.php / admin-post.php はログイン中の編集者を止めない（記事編集中の自動保存・heartbeat 等）。
+        $is_rest_request = $this->is_rest_url();
+        if (($is_rest_request || $is_ajax || $is_admin_post) && is_user_logged_in() && current_user_can('edit_posts')) {
+            return;
+        }
+
+        // REST API は、アプリケーションパスワード（CI/CD 等のサーバー間連携）で認証した編集者を止めない。
+        // init の時点では WordPress がまだアプリケーションパスワードを使わない（REST_REQUEST が parse_request で
+        // 決まるまで「API の要求」と見なさない）ため、is_user_logged_in() では分からない。
+        // v3.2.0〜3.9.1 はそのため認証済みでも止めていた（v3.9.2 で修正）。判定を後に延ばすと、その間に
+        // 他のプラグインの処理（wp_loaded のログインフォーム等）が動いてしまうので、ここで本体と同じ方法で確かめる。
+        if ($is_rest_request && $this->is_app_password_editor()) {
+            return;
+        }
+
+        $this->block($ip);
+    }
+
+    /**
+     * WordPress の REST API への要求か（init の時点で判定する）。
+     * URL のどこかに /wp-json があるだけでは REST と見なさない。
+     * 「/index.php/wp-json/」形式のパーマリンク（using_index_permalinks）にも対応する。
+     */
+    private function is_rest_url() {
+        if (defined('REST_REQUEST') && REST_REQUEST) return true;
+        if (basename(hikosachi_server_value('SCRIPT_NAME')) !== 'index.php') return false;
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only checks whether the parameter exists to decide how to check the blocklist.
+        if (isset($_GET['rest_route'])) return true;
+        if (!function_exists('rest_get_url_prefix')) return false;
+        $path = (string) wp_parse_url(hikosachi_server_value('REQUEST_URI'), PHP_URL_PATH);
+        $home = rtrim((string) wp_parse_url(home_url('/'), PHP_URL_PATH), '/');
+        $rest = trim(rest_get_url_prefix(), '/');
+        foreach ([$home . '/' . $rest, $home . '/index.php/' . $rest] as $prefix) {
+            if ($path === $prefix || strpos($path, $prefix . '/') === 0) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 送られたアプリケーションパスワードが正しく、その利用者が投稿を編集できるか（init の時点で確かめる）。
+     * 本体の wp_authenticate_application_password() を、この 1 回だけ「API の要求」として呼ぶ
+     * （REST の URL のときだけ呼ぶので、本体が後で行う判定と同じ結果になる）。
+     */
+    private function is_app_password_editor() {
+        if (!function_exists('wp_authenticate_application_password')) return false;
+        // Authorization ヘッダーは wp_fix_server_vars() が PHP_AUTH_USER / PHP_AUTH_PW に移している
+        $user = hikosachi_server_value('PHP_AUTH_USER');
+        $pass = hikosachi_server_value('PHP_AUTH_PW');
+        if ($user === '' || $pass === '') return false;
+        // 他のプラグインが同じ __return_true を足していても消さないよう、この場で作った関数を足して外す
+        $is_api = function () { return true; };
+        add_filter('application_password_is_api_request', $is_api, 999);
+        $result = wp_authenticate_application_password(null, $user, $pass);
+        remove_filter('application_password_is_api_request', $is_api, 999);
+        return $result instanceof WP_User && user_can($result, 'edit_posts');
+    }
+
+    private function block($ip) {
+        $this->report_blocked($ip);
+        hikosachi_forbidden(__('Access denied. Your IP address has been blocked by Hikosachi Protector.', 'hikosachi-protector'));
+    }
+
+    private function report_blocked($ip) {
+        // 無料ユーザーもブロックはするが、通報はしない（信頼性担保）
+        if (!empty($this->token)) {
+            $this->send_report($ip, 'blocked_hit');
         }
     }
 
