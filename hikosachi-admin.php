@@ -206,8 +206,12 @@ function hikosachi_render_settings() {
     if (!current_user_can('manage_options')) return;
 
     $notice = '';
+    $recheck = null;
     if (isset($_POST['hikosachi_force_update']) && check_admin_referer('hikosachi_update_action')) {
         $notice = hikosachi_run_manual_update();
+    } elseif (isset($_POST['hikosachi_cron_recheck']) && check_admin_referer('hikosachi_cron_recheck_action')) {
+        $recheck = hikosachi_cron_recheck();
+        $notice = hikosachi_cron_recheck_notice($recheck);
     } elseif (hikosachi_service_enabled() && !get_option(Hikosachi_Client::FETCH_STATUS_KEY)) {
         // 使い始めた直後（保存した直後）は 1 回取りに行き、すぐに状況が分かるようにする
         $notice = hikosachi_run_manual_update();
@@ -226,6 +230,8 @@ function hikosachi_render_settings() {
     $next_cron = wp_next_scheduled(Hikosachi_Client::CRON_HOOK);
     // 予定の時刻を 1 時間以上過ぎても実行されていない＝WP-Cron が動いていない
     $cron_stalled = $enabled && $next_cron && $next_cron < time() - HOUR_IN_SECONDS;
+    // WP-Cron は止まっていても、予備の更新（訪問時に 2 時間ごと）で取れている。「予定を過ぎています」と出すと、更新が止まっているように見える
+    $fallback_working = $cron_stalled && $last_update && (int)$last_update >= time() - HIKOSACHI_FALLBACK_INTERVAL - HOUR_IN_SECONDS;
     ?>
     <div class="wrap">
         <h1><?php echo esc_html(sprintf(
@@ -266,13 +272,18 @@ function hikosachi_render_settings() {
                 </p>
                 <p style="color:#999; font-size:0.85em;">
                     <?php esc_html_e('Next automatic update:', 'hikosachi-protector'); ?>
-                    <?php echo $next_cron ? esc_html(hikosachi_format_time($next_cron)) : esc_html__('Not scheduled (please reload this page)', 'hikosachi-protector'); ?>
-                    <?php if ($cron_stalled) esc_html_e('(overdue)', 'hikosachi-protector'); ?>
+                    <?php if ($fallback_working): ?>
+                        <?php esc_html_e('Updated every 2 hours when the site is visited (WP-Cron is not running)', 'hikosachi-protector'); ?>
+                    <?php else: ?>
+                        <?php echo $next_cron ? esc_html(hikosachi_format_time($next_cron)) : esc_html__('Not scheduled (please reload this page)', 'hikosachi-protector'); ?>
+                        <?php if ($cron_stalled) esc_html_e('(overdue)', 'hikosachi-protector'); ?>
+                    <?php endif; ?>
                 </p>
                 <?php if (hikosachi_timezone_label() === 'UTC'): ?>
                     <p style="color:#888; font-size:0.85em;"><?php esc_html_e('Times are shown in UTC because the site time zone is UTC. You can change it in Settings > General.', 'hikosachi-protector'); ?></p>
                 <?php endif; ?>
-                <?php if ($cron_stalled) hikosachi_render_cron_cause(); ?>
+                <?php // 再確認で届くようになった直後は、予約処理が裏で動き始めたところなので、止まっている前提の案内は出さない ?>
+                <?php if ($cron_stalled && !($recheck && $recheck['cause'] === 'reachable')) hikosachi_render_cron_cause(); ?>
 
                 <hr style="margin: 15px 0; border: 0; border-top: 1px solid #eee;">
                 <form method="post" style="display:inline;">
@@ -362,9 +373,63 @@ function hikosachi_render_cron_cause() {
                 (int)$cause['code']
             )); ?></span>
         <?php endif; ?>
+        <?php if ($cause['cause'] === 'auth') hikosachi_render_cron_auth_help(); ?>
+        <?php if (!in_array($cause['cause'], ['disabled', 'alternate'], true)): ?>
+            <form method="post" style="margin-top:10px;">
+                <?php wp_nonce_field('hikosachi_cron_recheck_action'); ?>
+                <input type="hidden" name="hikosachi_cron_recheck" value="1">
+                <button type="submit" class="button button-secondary"><?php esc_html_e('Check again', 'hikosachi-protector'); ?></button>
+            </form>
+        <?php endif; ?>
     </div>
     <?php
 }
+
+/**
+ * 認証（Basic 認証など）で WP-Cron が止まっているときの直し方（v3.9.1〜）。
+ * .htaccess は自動で書き換えない（認証の設定場所がプラグインから分からない・書き方が合わないとサイト全体が 500 になる・
+ * お客様が意図してかけた認証に勝手に穴を開けない）。追記する内容を出して、コピーしてもらう。
+ */
+function hikosachi_render_cron_auth_help() {
+    ?>
+    <details style="margin-top:10px;">
+        <summary style="cursor:pointer;"><strong><?php esc_html_e('How to fix it', 'hikosachi-protector'); ?></strong></summary>
+        <p><strong><?php esc_html_e('Option 1: Exclude wp-cron.php from the authentication', 'hikosachi-protector'); ?></strong><br>
+            <?php esc_html_e('For Apache 2.4 or LiteSpeed, add the following lines to the .htaccess file where the authentication is configured. If the authentication is set in a parent directory, in the server configuration, or in the hosting control panel, add them in the same place (or ask your hosting provider).', 'hikosachi-protector'); ?></p>
+        <textarea id="hikosachi-cron-htaccess" class="large-text code" rows="5" readonly><?php echo esc_textarea(hikosachi_cron_htaccess_snippet()); ?></textarea>
+        <p><button type="button" class="button" data-hikosachi-copy="hikosachi-cron-htaccess" data-hikosachi-copied="<?php esc_attr_e('Copied', 'hikosachi-protector'); ?>" data-hikosachi-failed="<?php esc_attr_e('Could not copy. Select the text and copy it.', 'hikosachi-protector'); ?>"><?php esc_html_e('Copy', 'hikosachi-protector'); ?></button></p>
+        <p class="description"><?php esc_html_e('Only wp-cron.php can then be accessed without authentication. It runs only due scheduled tasks and shows nothing, but it does reveal that the site runs WordPress. If that is a concern, use Option 2.', 'hikosachi-protector'); ?></p>
+        <p><strong><?php esc_html_e('Option 2: Run WP-Cron from a server cron job', 'hikosachi-protector'); ?></strong><br>
+            <?php esc_html_e('Register a cron job like the following in your hosting control panel. The path to php differs by server. Running it this way does not go through the web server, so the authentication does not need to be changed.', 'hikosachi-protector'); ?></p>
+        <textarea id="hikosachi-cron-command" class="large-text code" rows="2" readonly><?php echo esc_textarea(hikosachi_cron_server_command()); ?></textarea>
+        <p><button type="button" class="button" data-hikosachi-copy="hikosachi-cron-command" data-hikosachi-copied="<?php esc_attr_e('Copied', 'hikosachi-protector'); ?>" data-hikosachi-failed="<?php esc_attr_e('Could not copy. Select the text and copy it.', 'hikosachi-protector'); ?>"><?php esc_html_e('Copy', 'hikosachi-protector'); ?></button></p>
+        <p class="description"><?php esc_html_e('After that, you can also add define( \'DISABLE_WP_CRON\', true ); to wp-config.php so that WordPress stops trying to call wp-cron.php on page views.', 'hikosachi-protector'); ?></p>
+        <p><?php esc_html_e('After Option 1, click "Check again". After Option 2, wait until the cron job has run and reload this page; this message disappears once the scheduled tasks are running.', 'hikosachi-protector'); ?></p>
+    </details>
+    <?php
+}
+
+/** 「もう一度確かめる」の結果のお知らせ（HTML） */
+function hikosachi_cron_recheck_notice($result) {
+    if ($result['cause'] === 'reachable') {
+        return '<div class="notice notice-success is-dismissible"><p>' . esc_html__('wp-cron.php can now be reached. The pending scheduled tasks have been started. Reload this page in a minute to see the result.', 'hikosachi-protector') . '</p></div>';
+    }
+    $text = __('Checked again. The problem has not been resolved yet.', 'hikosachi-protector');
+    if ($result['code']) {
+        $text .= ' ' . sprintf(
+            /* translators: %d: HTTP status code */
+            __('(Request from this site to wp-cron.php: HTTP %d)', 'hikosachi-protector'),
+            (int)$result['code']
+        );
+    }
+    return '<div class="notice notice-warning is-dismissible"><p>' . esc_html($text) . '</p></div>';
+}
+
+// 設定画面だけで「コピー」ボタンのスクリプトを読み込む
+add_action('admin_enqueue_scripts', function($hook) {
+    if ($hook !== 'settings_page_hikosachi-settings') return;
+    wp_enqueue_script('hikosachi-admin', plugins_url('assets/js/admin.js', HIKOSACHI_PROTECTOR_FILE), [], HIKOSACHI_PROTECTOR_VERSION, true);
+});
 
 /** 接続の設定：API キーと「無料の公開リストを使う」。どちらも、ここで選ぶまで外部へは通信しない */
 function hikosachi_render_connection_rows($current_token, $options) {

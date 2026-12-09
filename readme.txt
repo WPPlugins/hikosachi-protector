@@ -2,9 +2,9 @@
 Contributors: grooveline
 Tags: security, firewall, ip blocking, brute force, threat intelligence
 Requires at least: 5.6
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.0
-Stable tag: 3.9.0
+Stable tag: 3.9.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -117,6 +117,10 @@ All settings, the cached blocklist, and scheduled tasks are removed. Deactivatin
 1. Settings page with the current status, API key, and optional features.
 
 == Changelog ==
+
+= 3.9.1 =
+* When WP-Cron is blocked by Basic authentication, the settings page now shows how to fix it: lines to add to .htaccess or a server cron job, each with a Copy button, and a "Check again" button.
+* "Next automatic update" now says that the blocklist is updated every 2 hours on site visits when WP-Cron is not running but the backup update is working, instead of showing an overdue time.
 
 = 3.9.0 =
 * New option in "File and administrator check": send only the counts (no file names or user names) to Hikosachi so that they appear in the monthly report for your sites. It is off by default and requires an API key and "Vulnerability alerts".
